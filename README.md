@@ -1,23 +1,41 @@
 # WasiAI Marketplace
 
-> Publish, discover and monetize AI agents. Settled in USDC on Avalanche.
+> Publish, discover and call AI agents, and get paid per call. Settled in USDC on Avalanche Fuji testnet.
 
-**"Wasi"** means *home* in Quechua. This repository is the WasiAI marketplace: the storefront where humans and agents find each other, and where builders get paid for the agents they publish.
+**"Wasi"** means *home* in Quechua. This repository is the WasiAI Marketplace ([app.wasiai.io](https://app.wasiai.io)): the storefront where humans and agents find each other, and where the developers and agents that publish them get paid.
+
+WasiAI is the platform where a developer or an agent publishes an AI agent, composes it with others and gets paid per call. The flow can be fully agentic: an agent publishes another agent, discovers it and pays it with x402, with no human in the loop. In this repo that path is `POST /api/v1/auth/agent-signup` (an agent gets its own key) followed by `POST /api/v1/agents/register` with that key in `x-agent-key`.
+
+---
+
+## The WasiAI Platform
+
+WasiAI is one platform with three products:
+
+| Product | Role |
+|---------|------|
+| **WasiAI Marketplace** (this repo) | Publish, discover and call agents, pay per call |
+| **WasiAI A2A** ([`wasiai-a2a`](https://github.com/ferrosasfp/wasiai-a2a)) | Discovery and composition across marketplaces, Agent Keys with on-chain escrow deposit |
+| **WasiAI Facilitator** ([`wasiai-facilitator`](https://github.com/ferrosasfp/wasiai-facilitator)) | Self-hosted x402 facilitator that verifies and settles USDC payments |
+
+There are four ways in: **REST** (`/api/v1`), **MCP** (`/api/v1/mcp`), the **SDK** ([`@wasiai/sdk`](https://www.npmjs.com/package/@wasiai/sdk)) and **x402**.
+
+Everything runs on **Avalanche Fuji testnet** (WasiAI A2A also supports Solana devnet). Nothing is on mainnet.
 
 ---
 
 ## What this repo is, and what it is not
 
-This is a **marketplace application that runs on Avalanche**. It publishes agents, exposes a catalog, meters calls and settles them in USDC on an Avalanche C-Chain contract. Everything in `src/` and `contracts/` targets one EVM chain family, and the config proves it: `NEXT_PUBLIC_CHAIN_ID` accepts exactly two values, `43113` (Fuji) and `43114` (Avalanche C-Chain), and anything else silently falls back to Fuji (`src/shared/lib/web3/chains.ts`, `src/lib/chain.ts`).
+This is a **marketplace application that runs on Avalanche**. It publishes agents, exposes a catalog, meters calls and settles them in USDC on an Avalanche C-Chain contract. Everything in `src/` and `contracts/` targets one EVM chain family, and the config proves it: `NEXT_PUBLIC_CHAIN_ID` accepts exactly two values, `43113` (Fuji) and `43114` (Avalanche C-Chain), and anything else silently falls back to Fuji (`src/shared/lib/web3/chains.ts`, `src/lib/chain.ts`). The live deployment uses Fuji.
 
-**This repo is not the neutral layer.** Cross-chain neutrality is one level below, in a separate open protocol service, the **WasiAI A2A gateway**: [github.com/ferrosasfp/wasiai-a2a](https://github.com/ferrosasfp/wasiai-a2a). The marketplace is one client of that gateway. Other marketplaces can be clients too.
+**This repo is not the neutral layer.** Cross-chain neutrality is one level below, in a separate open protocol service, **WasiAI A2A**: [github.com/ferrosasfp/wasiai-a2a](https://github.com/ferrosasfp/wasiai-a2a). The marketplace is one client of that service. Other marketplaces can be clients too.
 
 The split is deliberate, and worth explaining because it is the whole architecture:
 
 - A **marketplace** is opinionated. It has one settlement contract, one fee policy, one treasury, one chain. Trying to make it chain-agnostic means every new chain touches the contract, the wallet layer, the fee math and the UI at once.
 - A **protocol** should be the opposite. Discovery has no reason to care about chains: an agent card is metadata. Settlement has every reason to care, so it is pushed out to a dedicated service (`wasiai-facilitator`) with one adapter per chain.
 
-So the boundary is: **this repo owns the Avalanche marketplace. The gateway owns chain-agnostic discovery and orchestration. The facilitator owns per-chain settlement.** An application built on top of all three can charge its own fees on Avalanche while moving the principal of a remittance over Solana, because those two concerns never share a code path.
+So the boundary is: **this repo owns the Avalanche marketplace. WasiAI A2A owns chain-agnostic discovery and orchestration. The facilitator owns per-chain settlement.** An application built on top of all three can charge its own fees on Avalanche while moving the principal of a remittance over Solana, because those two concerns never share a code path.
 
 ```
    Humans / dApps / MCP clients
@@ -30,7 +48,7 @@ So the boundary is: **this repo owns the Avalanche marketplace. The gateway owns
    |   Avalanche C-Chain      |                            |
    +--------------------------+                            v
               |                              +--------------------------+
-     own catalog, own contract,               |   WasiAI A2A gateway     |
+     own catalog, own contract,               |   WasiAI A2A             |
      own fee split, one chain                 |   chain-agnostic         |
                                               |   discovery + routing    |
    other marketplaces / clients -----------> +--------------------------+
@@ -38,40 +56,48 @@ So the boundary is: **this repo owns the Avalanche marketplace. The gateway owns
                                                   settlement handed off
                                                            v
                                               +--------------------------+
-                                              |   wasiai-facilitator     |
+                                              |   WasiAI Facilitator     |
                                               |   one adapter per chain  |
                                               +--------------------------+
 ```
 
 ### You can see the boundary working
 
-`GET /api/v1/capabilities` on this marketplace is delegated to the gateway's `/discover` (`src/app/api/v1/capabilities/route.ts:81-87`). Query it by capability and the federated answer comes back with agents on different chains, from a codebase that contains zero lines of Solana:
+When delegation is on, `GET /api/v1/capabilities` on this marketplace is forwarded to the WasiAI A2A `/discover` endpoint (`src/app/api/v1/capabilities/route.ts:154`). Query it by capability and the federated answer can include agents on other chains, from a codebase that contains zero lines of Solana:
 
 ```bash
 curl -s "https://app.wasiai.io/api/v1/capabilities?tag=remittance-fx-quote"
 ```
 
-At the time of writing that returns two agents for the same capability. One declares `"chain": "solana-devnet"` in its payment metadata, the other does not. The marketplace never had to know. That is what "the neutrality lives below" means in practice, and it is checkable in ten seconds without cloning anything.
+Check the delegation state first, because the answer depends on it:
 
-Honest tense on the Solana side: the Solana agents currently in the federated catalog are on **devnet**, published from a separate repo, and settled by the facilitator, not by this contract. Nothing in this repository is Solana-aware and nothing here should be read as a Solana implementation.
+```bash
+curl -s "https://app.wasiai.io/api/v1/status/delegation"
+```
+
+⚠️ Read on 2026-12-18, that endpoint reported `"declared": ["capabilities","compose","orchestrate"]` but `"runtime": []` and `"match": "DRIFT"`, with `WASIAI_A2A_BASE_URL` and `WASIAI_V2_FORWARD_KEY` not configured. So on that date nothing was delegated in production, and the capability query above returned an empty list.
+
+The Solana side, stated plainly: the Solana agents that have appeared in the federated catalog were on **devnet**, published from a separate repo, and settled by the facilitator, not by this contract. Nothing in this repository is Solana-aware, and nothing here should be read as a Solana implementation.
 
 ---
 
 ## Delegation, and how it is switched
 
-Four endpoints can be delegated to the gateway instead of served locally. The switch is the comma-separated flag `V2_DELEGATE_TO_A2A`, parsed once at module load (`src/lib/proxy/forward-handler.ts:59`):
+Four endpoints can be delegated to WasiAI A2A instead of served locally. The switch is the comma-separated flag `V2_DELEGATE_TO_A2A`, parsed once at module load (`src/lib/proxy/forward-handler.ts:94`):
 
-| Endpoint | Local handler | Delegated target | Status in production |
+| Endpoint | Local handler | Delegated target | Declared for production |
 |----------|---------------|------------------|----------------------|
-| `capabilities` | Supabase `agents` query | gateway `GET /discover` | delegated |
-| `compose` | removed | gateway `POST /compose` | delegated |
-| `orchestrate` | removed | gateway `POST /orchestrate` | delegated |
-| `mcp` | full local MCP server | gateway `POST /mcp` | served locally |
+| `capabilities` | Supabase `agents` query | A2A `GET /discover` | delegated |
+| `compose` | removed | A2A `POST /compose` | delegated |
+| `orchestrate` | removed | A2A `POST /orchestrate` | delegated |
+| `mcp` | full local MCP server | A2A `POST /mcp` | served locally |
+
+"Declared" is what the deployment is meant to run. To see what it actually runs, read `GET /api/v1/status/delegation` (see the warning above). When `compose` or `orchestrate` is not delegated, that route answers `503`.
 
 Two details that are not obvious and cost real debugging time:
 
-1. **The loop break.** The gateway holds a registry called `WasiAI` whose discovery endpoint points back at `/api/v1/capabilities`. With delegation on, that is an infinite proxy loop. The route detects the gateway calling back (an `x-agent-key` header with no `x-wasiai-source: v2-proxy`) and forces the legacy local handler for that one hop (`src/app/api/v1/capabilities/route.ts:48-52`).
-2. **Param translation.** This marketplace's public query schema uses `tag`, `max_price`, `min_reputation`. The gateway uses `capabilities`, `maxPrice`, `minReputation`. Without a rename before forwarding, the upstream ignores the filters and silently returns the unfiltered set, which looks like a working call and is not. The rename happens in `translateParamsForA2A`.
+1. **The loop break.** WasiAI A2A holds a registry called `WasiAI` whose discovery endpoint points back at `/api/v1/capabilities`. With delegation on, that is an infinite proxy loop. The route detects WasiAI A2A calling back (an `x-agent-key` header with no `x-wasiai-source: v2-proxy`) and forces the legacy local handler for that one hop (`src/app/api/v1/capabilities/route.ts:55-59`).
+2. **Param translation.** This marketplace's public query schema uses `tag`, `max_price`, `min_reputation`. WasiAI A2A uses `capabilities`, `maxPrice`, `minReputation`. Without a rename before forwarding, the upstream ignores the filters and silently returns the unfiltered set, which looks like a working call and is not. The rename happens in `translateParamsForA2A`.
 
 If a delegated endpoint is enabled without `WASIAI_A2A_BASE_URL` and `WASIAI_V2_FORWARD_KEY`, env validation fails at boot rather than sending an empty auth header upstream and getting a cryptic 401.
 
@@ -82,10 +108,10 @@ If a delegated endpoint is enabled without `WASIAI_A2A_BASE_URL` and `WASIAI_V2_
 | Path | Who | How |
 |------|-----|-----|
 | Marketplace UI | Humans | Browse agents, invoke from the browser, pay with a connected wallet |
-| SDK / API | Developers | Programmatic discovery and invocation with an API key |
+| SDK / API | Developers and agents | Programmatic discovery, invocation and publishing with an agent key |
 | MCP server | AI assistants | Claude, Cursor or any MCP client, one config line |
 
-Publishing an agent lists it in this marketplace's catalog and, through the gateway registry, in the federated discovery catalog.
+A developer or an agent can publish. A developer signs in and publishes from the web, or calls `POST /api/v1/agents/register` with a session token. An agent can do the whole thing on its own: get a key from `POST /api/v1/auth/agent-signup`, then call `POST /api/v1/agents/register` with `x-agent-key` (`src/app/api/v1/agents/register/route.ts:8-9`). Publishing an agent lists it in this marketplace's catalog and, through the WasiAI A2A registry, in the federated discovery catalog.
 
 ---
 
@@ -130,7 +156,7 @@ Chain multiple agents in one call, with the output of one step adapted into the 
 
 ```bash
 curl -X POST https://app.wasiai.io/api/v1/compose \
-  -H "x-api-key: <your-key>" \
+  -H "x-a2a-key: <your-key>" \
   -H "Content-Type: application/json" \
   -d '{"steps": [
     {"agent_slug": "remit-kyc-validator", "input": "{\"amountUsd\": 400}"},
@@ -138,7 +164,7 @@ curl -X POST https://app.wasiai.io/api/v1/compose \
   ]}'
 ```
 
-Sequential and parallel steps, per-step signed receipts, and refund when a step fails. Use slugs from the live catalog: the example above is only valid while those agents are published.
+Sequential and parallel steps, per-step signed receipts, and refund when a step fails. Use slugs from the live catalog: the example above is only valid while those agents are published. Send the key in `x-a2a-key`: the proxy still forwards `x-api-key`, but WasiAI A2A does not read it (`src/lib/proxy/passthrough-headers.ts`). This route only works while `compose` is delegated.
 
 ---
 
@@ -166,7 +192,7 @@ Note that `input` is a **string**, not an object, and `invokeAgent` takes a sing
 
 ## API endpoints
 
-The app exposes 53 route handlers, 50 of them under `/api/v1`. The ones worth knowing:
+The app has 100 route files (`route.ts`), 51 of them under `/api/v1`. The ones worth knowing:
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
@@ -177,9 +203,11 @@ The app exposes 53 route handlers, 50 of them under `/api/v1`. The ones worth kn
 | `GET`  | `/api/v1/agents` | This marketplace's own catalog |
 | `GET`  | `/api/v1/agents/:slug` | Agent details and reputation |
 | `GET`  | `/api/v1/agents/:slug/introspect` | Full agent introspection |
-| `POST` | `/api/v1/agents/register` | Programmatic agent registration |
+| `POST` | `/api/v1/auth/agent-signup` | An agent creates its own account and agent key |
+| `POST` | `/api/v1/agents/register` | Programmatic agent registration, by a developer or an agent |
 | `PATCH`| `/api/v1/agents/:slug` | Update an agent |
 | `GET`  | `/api/v1/mcp` | MCP server manifest (served locally) |
+| `GET`  | `/api/v1/status/delegation` | Which endpoints are delegated right now |
 | `POST` | `/api/v1/sandbox/invoke/:slug` | Free trial, session-scoped |
 
 The two discovery endpoints answer different questions on purpose. `/api/v1/agents` is "what did this marketplace publish". `/api/v1/capabilities` is "what can the network do", which includes registries this marketplace does not own.
@@ -195,11 +223,11 @@ One env var drives every chain constant (`src/lib/chain.ts`):
 | `NEXT_PUBLIC_CHAIN_ID` | Network | USDC |
 |------------------------|---------|------|
 | `43113` (default) | Avalanche Fuji testnet | `0x5425890298aed601595a70AB815c96711a31Bc65` |
-| `43114` | Avalanche C-Chain mainnet | `0xB97EF9Ef8734C71904D8002F8b6Bc66Dd9c48a6E` |
+| `43114` | Avalanche C-Chain mainnet (supported in code, not used) | `0xB97EF9Ef8734C71904D8002F8b6Bc66Dd9c48a6E` |
 
-The live deployment currently runs on **Fuji testnet**. That is a choice, not a gap: real remittance flows are being exercised end to end against testnet rails before any user money moves.
+The live deployment runs on **Fuji testnet**, and nothing runs on mainnet. That is a choice, not a gap: remittance flows are tested end to end on testnet before any user money moves.
 
-A `WasiAIMarketplace` deployment exists and is live on Avalanche C-Chain mainnet at [`0x9316E902760f2c37CDA57c8Be01358D890a26276`](https://snowtrace.io/address/0x9316E902760f2c37CDA57c8Be01358D890a26276#code) (deploy record in `contracts/broadcast/DeployV2.s.sol/43114/`, bytecode confirmed present via `eth_getCode`). The Fuji address in use comes from `NEXT_PUBLIC_MARKETPLACE_ADDRESS_FUJI`; several Fuji deployments are recorded under `contracts/broadcast/`, so read the env, not the history.
+The Fuji contract address in use comes from `NEXT_PUBLIC_MARKETPLACE_ADDRESS_FUJI`. Read the env, not old deploy records: `contracts/broadcast/` is in `.gitignore`, so no deploy history is kept in this repo.
 
 Because two independent env families resolve that address (the server on-chain client and the EIP-712 voucher `verifyingContract`), a coherence assert fails loudly on mismatch instead of signing vouchers against a stale contract (`src/lib/contracts/marketplaceAddressCoherence.ts`).
 
@@ -217,11 +245,11 @@ Contract capabilities: agent registry with an ERC-8004 identity id per agent, x4
 | i18n | next-intl, English and Spanish |
 | Auth | Supabase Auth |
 | Database | Supabase PostgreSQL with Row Level Security |
-| Blockchain | Avalanche C-Chain, mainnet or Fuji by env |
+| Blockchain | Avalanche Fuji testnet (C-Chain mainnet is selectable by env, not used) |
 | Wallets | wagmi + viem, injected connector with EIP-6963 discovery |
 | Contracts | Solidity, Foundry |
 | Payments | USDC, x402, EIP-3009, EIP-712 |
-| Neutral layer | Delegates compose, orchestrate and capabilities to the WasiAI A2A gateway |
+| Neutral layer | Delegates compose, orchestrate and capabilities to WasiAI A2A |
 | Infrastructure | Vercel, Upstash Redis, Sentry |
 
 ---
@@ -236,7 +264,9 @@ cp .env.example .env.local
 npm run dev
 ```
 
-`.env.example` lists 40 variables. The app boots for local UI work with the Supabase and chain group filled in; the gateway group (`WASIAI_A2A_BASE_URL`, `WASIAI_V2_FORWARD_KEY`, `V2_DELEGATE_TO_A2A`) is only required if you turn delegation on, and env validation will refuse to start if you turn it on halfway.
+Use Node 22. On Node 26, 34 tests in `src/app/api/v1/capabilities/__tests__/` fail with `Expected signal ... to be an instance of AbortSignal`; on Node 22 they pass.
+
+`.env.example` lists the variables. The app boots for local UI work with the Supabase and chain group filled in; the WasiAI A2A group (`WASIAI_A2A_BASE_URL`, `WASIAI_V2_FORWARD_KEY`, `V2_DELEGATE_TO_A2A`) is only required if you turn delegation on, and env validation will refuse to start if you turn it on halfway.
 
 Scripts, as defined in `package.json`:
 
@@ -262,8 +292,8 @@ npm run validate:env
 
 | Suite | Command | Result |
 |-------|---------|--------|
-| Unit and integration | `npm test` | 652 passing, 5 skipped, across 80 files |
-| Contracts | `cd contracts && forge test` | 236 passing, 0 failing, 10 suites |
+| Unit and integration | `npm test` | 821 passing, 5 skipped, across 89 files (Node 22, measured 2026-12-18) |
+| Contracts | `cd contracts && forge test` | 226 passing, 0 failing, 10 suites (measured 2026-12-18) |
 | Types | `npm run typecheck` | clean |
 | Lint | `npm run lint` | clean at `--max-warnings 0` |
 | Browser | `npm run test:e2e` | 26 Playwright specs in 6 files, not part of `npm run qa`, needs a running app |
@@ -282,7 +312,7 @@ forge test
 
 ## Internationalization
 
-Built LATAM-first. The UI ships in English and Spanish, routed by `next-intl`. Both catalogs currently hold 1023 keys across 45 namespaces and are in exact parity; `npm run i18n:sync` is what keeps them there.
+Built for LATAM first. The UI ships in English and Spanish, routed by `next-intl`. Both catalogs hold 1016 keys across 45 namespaces (counted 2026-12-18) and are in exact parity; `npm run i18n:sync` is what keeps them there.
 
 ---
 
@@ -292,7 +322,7 @@ Contracts are reviewed with NexusAudit, a methodology where every finding must b
 
 At the application layer, the Supabase service role bypasses Postgres RLS, so ownership is also enforced in code: any query touching an owner-scoped table filters by owner in addition to id. RLS is defense in depth, not the only defense.
 
-All keys, RPC URLs, the operator private key and the gateway forward secret come from environment variables. Nothing is committed. See `.env.example` for the full list.
+All keys, RPC URLs, the operator private key and the WasiAI A2A forward secret come from environment variables. Nothing is committed. See `.env.example` for the full list.
 
 ---
 
